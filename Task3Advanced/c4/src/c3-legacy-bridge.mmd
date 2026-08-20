@@ -1,0 +1,56 @@
+%% C4 уровень 3 — Компоненты моста совместимости с DWH и Camel (этапы 2–3, выводится к 36 месяцу).
+flowchart TB
+    subgraph bridge["Контейнер: Антикоррупционный слой [Go]"]
+        direction TB
+        cdcin["Приёмник CDC<br/><i>[Component: Go]</i><br/>читает поток изменений DWH"]
+        camelin["Адаптер маршрутов Camel<br/><i>[Component: Go]</i><br/>принимает сообщения<br/>существующих маршрутов"]
+        translate["Транслятор моделей<br/><i>[Component: Go]</i><br/>таблицы и XML легаси →<br/>доменные события"]
+        dedup["Дедупликация и упорядочивание<br/><i>[Component: Go]</i><br/>ключ идемпотентности,<br/>восстановление порядка"]
+        contract["Валидатор контрактов<br/><i>[Component: Go]</i><br/>событие обязано<br/>соответствовать схеме"]
+        pubout["Публикатор в магистраль<br/><i>[Component: Go]</i>"]
+        backfeed["Обратный шлюз в легаси<br/><i>[Component: Go]</i><br/>события → таблицы DWH<br/>пока жива старая отчётность"]
+        quarantine["Карантин несоответствий<br/><i>[Component: Go]</i><br/>всё, что не легло в контракт"]
+        metrics["Метрики вывода легаси<br/><i>[Component: Go]</i><br/>сколько интеграций осталось,<br/>объём трафика через мост"]
+    end
+
+    dwh[("DWH SQL Server 2008<br/><i>[Container: legacy]</i>")]
+    camel["ESB Apache Camel<br/><i>[Container: legacy]</i>"]
+    connect["Kafka Connect + Debezium<br/><i>[Container]</i>"]
+    kafka["Брокер событий<br/><i>[Container: Kafka]</i>"]
+    schema["Реестр схем<br/><i>[Container: Schema Registry]</i>"]
+    dlq["DLQ и карантинный топик<br/><i>[Container: Kafka]</i>"]
+    obs["Наблюдаемость<br/><i>[Container: Prometheus / Grafana]</i>"]
+
+    dwh --> connect
+    connect --> cdcin
+    camel --> camelin
+
+    cdcin --> translate
+    camelin --> translate
+    translate --> dedup
+    dedup --> contract
+    contract -->|"соответствует"| pubout
+    contract -->|"не соответствует"| quarantine
+    quarantine --> dlq
+    pubout --> kafka
+    pubout -.->|"регистрация и проверка схемы"| schema
+
+    kafka --> backfeed
+    backfeed -->|"только на период<br/>сосуществования"| dwh
+
+    metrics --> obs
+
+    note["Мост существует ради вывода легаси,<br/>а не ради его сохранения.<br/>Метрика «доля трафика через мост»<br/>убывает по плану и на 36 месяце<br/>обязана достичь нуля вместе<br/>с отключением DWH и Camel"]
+    note -.- metrics
+
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef legacybox fill:#b85450,stroke:#8a3d3a,color:#fff
+    classDef noteStyle fill:#fff2cc,stroke:#d6b656,color:#333
+    classDef group fill:#ffffff,stroke:#cccccc,color:#333
+
+    class cdcin,camelin,translate,dedup,contract,pubout,backfeed,quarantine,metrics component
+    class connect,kafka,schema,dlq,obs container
+    class dwh,camel legacybox
+    class note noteStyle
+    class bridge group

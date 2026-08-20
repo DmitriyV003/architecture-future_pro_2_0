@@ -1,0 +1,268 @@
+name: Terraform
+
+on:
+  pull_request:
+    paths:
+      - "Task2Advanced/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Task2Advanced/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Окружение"
+        type: choice
+        options: [dev, stage, prod]
+        required: true
+      action:
+        description: "Что сделать"
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.15.8"
+  WORKDIR: Task2Advanced
+
+# cancel-in-progress: false — прерванный на середине apply опаснее, чем очередь.
+concurrency:
+  group: terraform-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: Проверки кода
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Установка Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Состояние не хранится локально, секретов в репозитории нет
+        working-directory: ${{ env.WORKDIR }}
+        run: ./scripts/check-no-local-state.sh
+
+      - name: Форматирование
+        working-directory: ${{ env.WORKDIR }}
+        run: terraform fmt -recursive -check -diff .
+
+      - name: Валидация конфигураций всех окружений
+        working-directory: ${{ env.WORKDIR }}
+        run: |
+          for env in dev stage prod; do
+            echo "::group::validate $env"
+            ./scripts/tf.sh validate "$env"
+            echo "::endgroup::"
+          done
+
+  security-scan:
+    name: Скан безопасности
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trivy — статический анализ конфигурации Terraform
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: ${{ env.WORKDIR }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          hide-progress: true
+
+  plan:
+    name: План (${{ matrix.environment }})
+    needs: [guard, security-scan]
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, stage, prod]
+    environment: ${{ matrix.environment }}-plan
+    permissions:
+      contents: read
+      pull-requests: write # только чтобы оставить комментарий со сводкой плана
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Установка Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Ключ сервисного аккаунта во временный файл
+        env:
+          YC_SA_KEY_JSON: ${{ secrets.YC_SA_KEY_JSON }}
+        run: |
+          umask 077
+          printf '%s' "$YC_SA_KEY_JSON" > "${RUNNER_TEMP}/yc-sa-key.json"
+          echo "YC_SERVICE_ACCOUNT_KEY_FILE=${RUNNER_TEMP}/yc-sa-key.json" >> "$GITHUB_ENV"
+
+      - name: terraform init
+        working-directory: ${{ env.WORKDIR }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+        run: ./scripts/tf.sh init "${{ matrix.environment }}"
+
+      - name: terraform plan
+        id: plan
+        working-directory: ${{ env.WORKDIR }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+          TF_VAR_cloud_id: ${{ vars.YC_CLOUD_ID }}
+          TF_VAR_folder_id: ${{ vars.YC_FOLDER_ID }}
+          TF_VAR_subnet_ids: ${{ vars.SUBNET_IDS }}
+          TF_VAR_security_group_ids: ${{ vars.SECURITY_GROUP_IDS }}
+          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+        run: |
+          set +e
+          ./scripts/tf.sh plan "${{ matrix.environment }}"
+          code=$?
+          set -e
+          # -detailed-exitcode: 0 — изменений нет, 2 — есть, всё прочее — ошибка.
+          case "$code" in
+            0) echo "has_changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "has_changes=true"  >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+
+      - name: Сводка плана
+        id: summary
+        working-directory: ${{ env.WORKDIR }}
+        run: |
+          ./scripts/plan-summary.sh "${{ matrix.environment }}" | tee "${RUNNER_TEMP}/summary.md"
+          cat "${RUNNER_TEMP}/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Комментарий в pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = `<!-- tf-plan:${{ matrix.environment }} -->`;
+            const body = marker + '\n' + fs.readFileSync(process.env.RUNNER_TEMP + '/summary.md', 'utf8');
+
+            // Обновляем свой прошлый комментарий вместо создания нового,
+            // иначе PR зарастает историей планов.
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }
+
+      - name: Сохранить план для apply
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tfplan-${{ matrix.environment }}
+          path: ${{ env.WORKDIR }}/envs/${{ matrix.environment }}/${{ matrix.environment }}.tfplan
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Удалить ключ сервисного аккаунта
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/yc-sa-key.json"
+
+  apply-dev:
+    name: Применить (dev)
+    needs: plan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/terraform-apply.yml
+    with:
+      environment: dev
+    secrets: inherit
+
+  apply-stage:
+    name: Применить (stage)
+    needs: apply-dev
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/terraform-apply.yml
+    with:
+      environment: stage
+    secrets: inherit
+
+  apply-prod:
+    name: Применить (prod)
+    needs: apply-stage
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/terraform-apply.yml
+    with:
+      environment: prod
+    secrets: inherit
+
+  manual:
+    name: Ручной запуск (${{ inputs.environment }} / ${{ inputs.action }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Установка Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Ключ сервисного аккаунта во временный файл
+        env:
+          YC_SA_KEY_JSON: ${{ secrets.YC_SA_KEY_JSON }}
+        run: |
+          umask 077
+          printf '%s' "$YC_SA_KEY_JSON" > "${RUNNER_TEMP}/yc-sa-key.json"
+          echo "YC_SERVICE_ACCOUNT_KEY_FILE=${RUNNER_TEMP}/yc-sa-key.json" >> "$GITHUB_ENV"
+
+      - name: Выполнение
+        working-directory: ${{ env.WORKDIR }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+          TF_VAR_cloud_id: ${{ vars.YC_CLOUD_ID }}
+          TF_VAR_folder_id: ${{ vars.YC_FOLDER_ID }}
+          TF_VAR_subnet_ids: ${{ vars.SUBNET_IDS }}
+          TF_VAR_security_group_ids: ${{ vars.SECURITY_GROUP_IDS }}
+          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+        run: |
+          ./scripts/tf.sh init "${{ inputs.environment }}"
+          case "${{ inputs.action }}" in
+            plan)
+              ./scripts/tf.sh plan "${{ inputs.environment }}" || [ $? -eq 2 ]
+              ./scripts/plan-summary.sh "${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            apply)
+              ./scripts/tf.sh plan "${{ inputs.environment }}" || [ $? -eq 2 ]
+              ./scripts/tf.sh apply "${{ inputs.environment }}"
+              ;;
+            destroy)
+              ./scripts/tf.sh destroy "${{ inputs.environment }}" -auto-approve
+              ;;
+          esac
+
+      - name: Удалить ключ сервисного аккаунта
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/yc-sa-key.json"
