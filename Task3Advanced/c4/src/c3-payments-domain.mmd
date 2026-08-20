@@ -1,0 +1,64 @@
+%% C4 уровень 3 — Компоненты домена «Платежи и расчёты» (пилот первого этапа, 0–6 мес).
+flowchart TB
+    gw["API Gateway<br/><i>[Container]</i>"]
+
+    subgraph payments["Контейнер: Домен «Платежи и расчёты» [Go]"]
+        direction TB
+        api["HTTP API платежей<br/><i>[Component: Go, chi]</i><br/>идемпотентные операции<br/>по ключу запроса"]
+        cmd["Обработчик команд<br/><i>[Component: Go]</i><br/>валидация, применение правил"]
+        agg["Агрегат «Платёж»<br/><i>[Component: Go]</i><br/>инварианты: сумма, статус,<br/>переход состояний"]
+        ledger["Регистр проводок<br/><i>[Component: Go]</i><br/>двойная запись, только append"]
+        saga["Оркестратор саги расчёта<br/><i>[Component: Go]</i><br/>компенсации вместо<br/>распределённых транзакций"]
+        outbox["Публикатор transactional outbox<br/><i>[Component: Go]</i><br/>событие и запись в БД<br/>в одной транзакции"]
+        consumer["Обработчик входящих событий<br/><i>[Component: Go]</i><br/>идемпотентность по ключу события"]
+        retry["Политика повторов и DLQ<br/><i>[Component: Go]</i><br/>экспоненциальная задержка,<br/>после N попыток — в DLQ"]
+        proj["Проекция для чтения<br/><i>[Component: Go]</i><br/>витрина остатков и статусов"]
+        antifraud["Правила лимитов и антифрода<br/><i>[Component: Go]</i>"]
+    end
+
+    db[("БД домена<br/><i>[Container: PostgreSQL]</i><br/>таблицы состояния + outbox")]
+    kafka["Брокер событий<br/><i>[Container: Kafka]</i>"]
+    schema["Реестр схем<br/><i>[Container: Schema Registry]</i>"]
+    dlq["DLQ<br/><i>[Container: Kafka topic]</i>"]
+    nspk["НСПК / эквайринг<br/><i>[External System]</i>"]
+    acl["Антикоррупционный слой<br/><i>[Container: мост к легаси]</i>"]
+
+    gw --> api
+    api --> cmd
+    cmd --> antifraud
+    cmd --> agg
+    agg --> ledger
+    agg --> db
+    ledger --> db
+    cmd --> saga
+    saga -->|"вызовы с компенсацией"| nspk
+
+    agg -->|"запись события<br/>в той же транзакции"| outbox
+    outbox --> db
+    outbox -->|"ПлатёжПроведён,<br/>ПлатёжОтклонён"| kafka
+    outbox -.->|"проверка совместимости схемы<br/>перед публикацией"| schema
+
+    kafka -->|"КлиентЗарегистрирован,<br/>КредитныйДоговорСоздан"| consumer
+    consumer --> retry
+    retry -->|"после исчерпания попыток"| dlq
+    consumer --> proj
+    proj --> db
+
+    acl -.->|"события из легаси<br/>на период миграции"| kafka
+
+    note["Пилот первого этапа: домен первым<br/>получает outbox, DLQ и контракты схем.<br/>Отсюда практики переносятся<br/>в остальные домены"]
+    note -.- outbox
+
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef external fill:#999999,stroke:#6b6b6b,color:#fff
+    classDef legacybox fill:#b85450,stroke:#8a3d3a,color:#fff
+    classDef noteStyle fill:#fff2cc,stroke:#d6b656,color:#333
+    classDef group fill:#ffffff,stroke:#cccccc,color:#333
+
+    class api,cmd,agg,ledger,saga,outbox,consumer,retry,proj,antifraud component
+    class gw,db,kafka,schema,dlq container
+    class nspk external
+    class acl legacybox
+    class note noteStyle
+    class payments group

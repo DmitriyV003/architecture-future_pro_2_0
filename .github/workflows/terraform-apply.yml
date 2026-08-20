@@ -1,0 +1,90 @@
+name: Terraform apply (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Окружение: dev / stage / prod"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.15.8"
+  WORKDIR: Task2Advanced
+
+jobs:
+  apply:
+    name: apply ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+
+    environment:
+      name: ${{ inputs.environment }}
+
+    concurrency:
+      group: terraform-apply-${{ inputs.environment }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Установка Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Ключ сервисного аккаунта во временный файл
+        env:
+          YC_SA_KEY_JSON: ${{ secrets.YC_SA_KEY_JSON }}
+        run: |
+          umask 077
+          printf '%s' "$YC_SA_KEY_JSON" > "${RUNNER_TEMP}/yc-sa-key.json"
+          echo "YC_SERVICE_ACCOUNT_KEY_FILE=${RUNNER_TEMP}/yc-sa-key.json" >> "$GITHUB_ENV"
+
+      - name: Скачать согласованный план
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tfplan-${{ inputs.environment }}
+          path: ${{ env.WORKDIR }}/envs/${{ inputs.environment }}
+
+      - name: terraform init
+        working-directory: ${{ env.WORKDIR }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+        run: ./scripts/tf.sh init "${{ inputs.environment }}"
+
+      - name: terraform apply
+        working-directory: ${{ env.WORKDIR }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+          TF_VAR_cloud_id: ${{ vars.YC_CLOUD_ID }}
+          TF_VAR_folder_id: ${{ vars.YC_FOLDER_ID }}
+          TF_VAR_subnet_ids: ${{ vars.SUBNET_IDS }}
+          TF_VAR_security_group_ids: ${{ vars.SECURITY_GROUP_IDS }}
+          TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+        run: ./scripts/tf.sh apply "${{ inputs.environment }}"
+
+      - name: Итог по окружению
+        if: always()
+        working-directory: ${{ env.WORKDIR }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+        run: |
+          {
+            echo "### Окружение \`${{ inputs.environment }}\`"
+            echo ""
+            echo "Состояние: \`s3://$(grep -E '^\s*bucket' "envs/${{ inputs.environment }}/backend.hcl" | cut -d'"' -f2)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Удалить ключ сервисного аккаунта и файл плана
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/yc-sa-key.json"
+          rm -f "${WORKDIR}/envs/${{ inputs.environment }}/${{ inputs.environment }}.tfplan"

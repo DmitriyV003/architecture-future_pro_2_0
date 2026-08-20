@@ -1,0 +1,39 @@
+###############################################################################
+# Пример переменных bootstrap. Скопировать в bootstrap.tfvars и заполнить
+# реальными идентификаторами. Сам bootstrap.tfvars в git не попадает
+# (см. .gitignore) — в нём перечислены каталоги продуктивного облака.
+###############################################################################
+
+cloud_id          = "b1gxxxxxxxxxxxxxxxxx"
+default_folder_id = "b1gadmxxxxxxxxxxxxxx"
+default_zone      = "ru-central1-a"
+
+bucket_prefix = "future20"
+
+environments = {
+  dev = {
+    folder_id               = "b1gdevxxxxxxxxxxxxxx"
+    state_retention_days    = 30
+    kms_deletion_protection = false
+    bucket_max_size_bytes   = 1073741824 # 1 ГиБ
+  }
+  stage = {
+    folder_id               = "b1gstgxxxxxxxxxxxxxx"
+    state_retention_days    = 90
+    kms_deletion_protection = false
+    bucket_max_size_bytes   = 5368709120 # 5 ГиБ
+  }
+  prod = {
+    folder_id               = "b1gprdxxxxxxxxxxxxxx"
+    state_retention_days    = 365
+    kms_deletion_protection = true
+    bucket_max_size_bytes   = 10737418240 # 10 ГиБ
+  }
+}
+
+kms_rotation_period = "8760h"
+
+labels = {
+  owner       = "platform-team"
+  cost-center = "platform"
+}

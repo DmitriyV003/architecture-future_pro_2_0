@@ -1,0 +1,94 @@
+%% C4 уровень 2а — Контейнеры операционного ландшафта. Целевое состояние, 36 месяц.
+flowchart TB
+    subgraph channels["Каналы"]
+        direction LR
+        opui["Веб-АРМ оператора клиники<br/><i>[Container: React / TypeScript]</i><br/>замена PowerBuilder"]
+        mobile["Мобильное приложение пациента<br/><i>[Container: Kotlin / Swift]</i>"]
+        ibank["Интернет-банк<br/><i>[Container: React / Kotlin]</i>"]
+    end
+
+    gw["API Gateway и BFF<br/><i>[Container: Envoy + Go]</i><br/>аутентификация, квоты, маршрутизация"]
+
+    subgraph domains["Домены-продукты — у каждого своя БД и свой релизный цикл"]
+        direction LR
+        patient["Пациентский поток<br/><i>[Container: Go + PostgreSQL]</i><br/>запись, визиты, маршрутизация"]
+        client["Клиенты и MDM<br/><i>[Container: Go + PostgreSQL]</i><br/>единый профиль, согласия"]
+        payments["Платежи и расчёты<br/><i>[Container: Go + PostgreSQL]</i><br/>эквайринг, СБП, выписки"]
+        lending["Кредитование<br/><i>[Container: Java + PostgreSQL]</i><br/>заявки, договоры, график"]
+        staff["Персонал и расписание<br/><i>[Container: Go + PostgreSQL]</i>"]
+        supply["Склад и закупки<br/><i>[Container: Go + PostgreSQL]</i>"]
+        partnergw["Шлюз партнёров<br/><i>[Container: Go + PostgreSQL]</i><br/>фарма, вендор оборудования"]
+    end
+
+    subgraph clinical["🔒 Изолированный медицинский контур"]
+        direction LR
+        ehr["Сервис медицинских карт<br/><i>[Container: Java / Spring]</i>"]
+        ehrdb[("Хранилище ЭМК<br/><i>[Container: PostgreSQL, шифрование]</i>")]
+        pacs[("Архив исследований PACS<br/><i>[Container: Object Storage, DICOM]</i>")]
+        ai["ИИ-сервисы диагностики<br/><i>[Container: Python / FastAPI]</i>"]
+        mlreg["Реестр моделей и фичей<br/><i>[Container: MLflow + Feast]</i>"]
+    end
+
+    subgraph backbone["Событийная магистраль"]
+        direction LR
+        kafka["Брокер событий<br/><i>[Container: Apache Kafka]</i><br/>единственный способ<br/>междоменного обмена"]
+        schema["Реестр схем и контрактов<br/><i>[Container: Schema Registry]</i>"]
+        dlq["DLQ и топики повторов<br/><i>[Container: Kafka]</i>"]
+    end
+
+    subgraph legacy["Мост совместимости — выводится к 36 месяцу"]
+        direction LR
+        acl["Антикоррупционный слой<br/><i>[Container: Go]</i>"]
+        camel["ESB Apache Camel<br/><i>[Container: legacy]</i>"]
+        dwh[("DWH SQL Server 2008<br/><i>[Container: legacy, read-only]</i>")]
+        connect["CDC<br/><i>[Container: Debezium]</i>"]
+    end
+
+    analytics["Аналитическая платформа<br/><i>[см. диаграмму C2б]</i>"]
+    ext["Внешние системы<br/><i>[НСПК, БКИ, ЕГИСЗ, партнёры]</i>"]
+
+    opui --> gw
+    mobile --> gw
+    ibank --> gw
+
+    gw --> domains
+    gw --> ehr
+
+    ehr --> ehrdb
+    ehr --> pacs
+    ehr -->|"снимок готов к анализу"| ai
+    ai --> pacs
+    ai --> mlreg
+
+    domains <-->|"публикация и подписка<br/>на доменные события"| kafka
+    kafka --- schema
+    kafka --- dlq
+
+    ehr -.->|"ТОЛЬКО обезличенные факты:<br/>исследование проведено, код услуги,<br/>длительность — без содержания карт"| kafka
+    ai -.->|"обезличенный результат:<br/>класс, уверенность, время"| kafka
+
+    dwh --> connect
+    connect --> acl
+    camel --> acl
+    acl -->|"легаси-модели,<br/>переведённые в события"| kafka
+
+    kafka --> analytics
+    partnergw <--> ext
+    payments <--> ext
+    lending <--> ext
+
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef isolated fill:#7d5ba6,stroke:#5a3f79,color:#fff
+    classDef legacybox fill:#b85450,stroke:#8a3d3a,color:#fff
+    classDef external fill:#999999,stroke:#6b6b6b,color:#fff
+    classDef group fill:#ffffff,stroke:#cccccc,color:#333
+    classDef groupClinical fill:#f6f0fb,stroke:#7d5ba6,color:#333
+    classDef groupLegacy fill:#fff0ee,stroke:#b85450,color:#333
+
+    class opui,mobile,ibank,gw,patient,client,payments,lending,staff,supply,partnergw,kafka,schema,dlq container
+    class ehr,ehrdb,pacs,ai,mlreg isolated
+    class acl,camel,dwh,connect legacybox
+    class analytics,ext external
+    class channels,domains,backbone group
+    class clinical groupClinical
+    class legacy groupLegacy

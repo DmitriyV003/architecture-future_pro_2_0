@@ -1,0 +1,27 @@
+# Локальные каталоги и кеши Terraform
+.terraform/
+.terraform.tfstate.lock.info
+
+# Состояние никогда не коммитим: в нём лежат чувствительные данные,
+# а в Task2Advanced оно вообще переезжает в S3-совместимое хранилище.
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+
+# Планы могут содержать секреты в открытом виде
+*.tfplan
+*.tfplan.*
+
+# Переопределения для локальных экспериментов
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Файлы с секретами. Сами <env>.tfvars коммитим осознанно:
+# в них только размеры ВМ и идентификаторы ресурсов, без учётных данных.
+*.auto.tfvars
+secrets.tfvars
+*.pem
+*.key

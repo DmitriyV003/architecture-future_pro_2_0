@@ -1,0 +1,32 @@
+# Локальные каталоги и кеши Terraform
+.terraform/
+.terraform.tfstate.lock.info
+
+# Состояние в репозиторий не попадает никогда. В окружениях его локально
+# и не бывает (backend "s3"), но правило страхует от случайного
+# terraform apply с -backend=false и от состояния bootstrap.
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+
+# Файл плана — бинарный слепок изменений со всеми значениями переменных.
+# Передаётся из plan в apply артефактом CI, но в git не хранится.
+*.tfplan
+*.tfplan.*
+
+# Переопределения для локальных экспериментов
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Значения bootstrap содержат идентификаторы каталогов продуктивного облака
+bootstrap/bootstrap.tfvars
+
+# Секреты и ключи
+*.auto.tfvars
+secrets.tfvars
+*.pem
+*.key
+yc-sa-key.json

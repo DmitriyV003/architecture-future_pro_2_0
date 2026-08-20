@@ -1,0 +1,79 @@
+%% Карта ограниченных контекстов «Будущее 2.0». Целевое состояние, 36 месяц.
+%% Цвет = тип контекста. Подписи связей = паттерны взаимодействия DDD.
+%% U → D — upstream/downstream (поставщик → потребитель).
+flowchart LR
+    cust["<b>Клиенты и согласия</b><br/><i>Supporting</i><br/>единый профиль, согласия"]
+    staff["<b>Персонал и расписание</b><br/><i>Supporting</i><br/>слоты, смены, компетенции"]
+    flow["<b>Пациентский поток</b><br/><i>Core</i><br/>запись, визиты, маршрутизация"]
+    ehr["<b>Медицинские записи</b><br/><i>Supporting</i><br/>ЭМК, история болезни,<br/>результаты исследований"]
+    diag["<b>Диагностика и ИИ</b><br/><i>Core</i><br/>анализ исследований,<br/>версии моделей"]
+    pay["<b>Платежи и расчёты</b><br/><i>Supporting</i><br/>платежи, счета, проводки"]
+    lending["<b>Кредитование</b><br/><i>Core</i><br/>заявки, скоринг, договоры"]
+    stock["<b>Склад и закупки</b><br/><i>Supporting</i><br/>остатки, заказы"]
+    partner["<b>Партнёрская экосистема</b><br/><i>Supporting</i><br/>фарма, вендор оборудования"]
+    report["<b>Регуляторная отчётность</b><br/><i>Supporting</i><br/>формы ЦБ, реестры ОМС"]
+    analytics["<b>Аналитика и дата-продукты</b><br/><i>Generic-платформа</i><br/>витрины, портал самообслуживания"]
+    iam["<b>Идентификация и доступ</b><br/><i>Generic</i>"]
+    notify["<b>Уведомления</b><br/><i>Generic</i>"]
+
+    bridge["<b>Мост совместимости</b><br/><i>ACL, временный</i>"]
+    dwh["DWH SQL Server 2008 + Camel<br/><i>Legacy, read-only</i>"]
+
+    bki["БКИ<br/><i>External</i>"]
+    nspk["НСПК, платёжные системы<br/><i>External</i>"]
+    gosmed["ЕГИСЗ / ЕМИАС<br/><i>External</i>"]
+    vendors["Фарма, вендор оборудования<br/><i>External</i>"]
+    cbr["ЦБ РФ, фонды ОМС<br/><i>External</i>"]
+
+    cust -->|"U → D · OHS + PL"| flow
+    cust -->|"U → D · OHS"| lending
+    cust -->|"U → D · согласие как контракт"| ehr
+    cust -->|"U → D · OHS"| pay
+
+    staff -->|"U → D · слоты"| flow
+    flow -->|"U → D · визит состоялся"| ehr
+    flow -->|"U → D · услуга оказана"| pay
+    flow -->|"U → D · расход материалов"| stock
+
+    ehr -->|"U → D · исследование<br/>готово к анализу"| diag
+    diag -->|"D → U · результат<br/>возвращается в карту"| ehr
+
+    lending -->|"U → D · график платежей"| pay
+    pay -->|"D → U · платёж проведён"| lending
+
+    pay -->|"U → D"| report
+    lending -->|"U → D"| report
+    partner -->|"U → D · заказы и поставки"| stock
+
+    bki -->|"ACL + Conformist"| lending
+    nspk -->|"ACL + Conformist"| pay
+    gosmed -->|"ACL · HL7 FHIR<br/>не протекает в домены"| ehr
+    vendors -->|"ACL на каждого партнёра"| partner
+    report -->|"Conformist · формы диктует ЦБ"| cbr
+
+    dwh --> bridge
+    bridge -->|"ACL · легаси-модель<br/>не протекает внутрь"| flow
+    bridge -->|"ACL"| pay
+    bridge -->|"ACL"| report
+
+    ehr -.->|"ТОЛЬКО обезличенные факты:<br/>без содержания карт"| analytics
+    diag -.->|"обезличенный результат"| analytics
+    flow -.->|"дата-продукт<br/>по контракту"| analytics
+    pay -.-> analytics
+    lending -.-> analytics
+    stock -.-> analytics
+
+    iam -.->|"Separate Ways"| flow
+    notify -.->|"Separate Ways"| flow
+
+    classDef coreCtx fill:#c8553d,stroke:#8f3b2b,color:#fff
+    classDef supportCtx fill:#588b8b,stroke:#3d6262,color:#fff
+    classDef genericCtx fill:#7d8597,stroke:#585e6b,color:#fff
+    classDef legacyCtx fill:#b85450,stroke:#8a3d3a,color:#fff
+    classDef extCtx fill:#999999,stroke:#6b6b6b,color:#fff
+
+    class diag,lending,flow coreCtx
+    class ehr,pay,cust,staff,stock,partner,report supportCtx
+    class iam,notify,analytics genericCtx
+    class bridge,dwh legacyCtx
+    class bki,nspk,gosmed,vendors,cbr extCtx

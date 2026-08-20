@@ -1,0 +1,63 @@
+%% C4 уровень 3 — Компоненты контейнера «Портал самообслуживания данными».
+flowchart TB
+    analyst["Бизнес-пользователь домена<br/><i>[Person]</i>"]
+    dpo["Data Product Owner<br/><i>[Person]</i>"]
+
+    subgraph portal["Контейнер: Портал самообслуживания данными"]
+        direction TB
+        ui["UI конструктора отчётов<br/><i>[Component: React]</i><br/>срезы, фильтры, визуализации<br/>без написания SQL"]
+        catalogui["Витрина дата-продуктов<br/><i>[Component: React]</i><br/>поиск по каталогу, описание,<br/>владелец, SLA, свежесть"]
+        bff["BFF портала<br/><i>[Component: Go]</i><br/>сборка ответов, кеширование"]
+        qbuilder["Сборщик запросов<br/><i>[Component: Go]</i><br/>UI-модель → SQL по семантике"]
+        policy["Точка принятия решений о доступе<br/><i>[Component: Go + OPA]</i><br/>вычисляет права ДО запроса"]
+        rls["Инжектор фильтров и маскирования<br/><i>[Component: Go]</i><br/>дописывает RLS-условия в SQL,<br/>маскирует запрещённые поля"]
+        exec["Исполнитель запросов<br/><i>[Component: Go]</i><br/>маршрутизация: ClickHouse или Trino,<br/>лимиты и таймауты"]
+        sched["Планировщик регулярных отчётов<br/><i>[Component: Go]</i><br/>рассылки, выгрузки"]
+        audit["Аудит обращений к данным<br/><i>[Component: Go]</i><br/>кто, что, когда, по какому основанию"]
+        quota["Контроль стоимости и квот<br/><i>[Component: Go]</i><br/>лимит на домен и пользователя"]
+    end
+
+    iam["Управление доступом<br/><i>[Container: Keycloak]</i>"]
+    semantic["Семантический слой<br/><i>[Container: dbt + метрик-слой]</i>"]
+    catalog["Каталог данных<br/><i>[Container: DataHub]</i>"]
+    marts[("Быстрые витрины<br/><i>[Container: ClickHouse]</i>")]
+    query["Движок запросов<br/><i>[Container: Trino]</i>"]
+    log[("Журнал аудита<br/><i>[Container: неизменяемое хранилище]</i>")]
+
+    analyst -->|"собирает отчёт"| ui
+    analyst --> catalogui
+    dpo -->|"публикует дата-продукт<br/>и его контракт"| catalogui
+
+    ui --> bff
+    catalogui --> bff
+    bff --> qbuilder
+    bff --> catalog
+    bff -->|"проверка токена и ролей"| iam
+
+    qbuilder -->|"определения метрик<br/>и измерений"| semantic
+    qbuilder --> policy
+    policy -->|"разрешено / запрещено / <br/>разрешено с ограничением"| rls
+    rls --> exec
+
+    exec -->|"интерактивные срезы"| marts
+    exec -->|"тяжёлые и федеративные запросы"| query
+    exec --> quota
+    exec --> audit
+    sched --> exec
+    audit --> log
+
+    note["Медицинские карты, истории болезни<br/>и результаты исследований в портал<br/>не попадают: их нет ни в витринах,<br/>ни в семантическом слое.<br/>Ограничение реализовано контрактами<br/>дата-продуктов, а не только правами"]
+
+    note -.- policy
+
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef noteStyle fill:#fff2cc,stroke:#d6b656,color:#333
+    classDef group fill:#ffffff,stroke:#cccccc,color:#333
+
+    class analyst,dpo person
+    class ui,catalogui,bff,qbuilder,policy,rls,exec,sched,audit,quota component
+    class iam,semantic,catalog,marts,query,log container
+    class note noteStyle
+    class portal group

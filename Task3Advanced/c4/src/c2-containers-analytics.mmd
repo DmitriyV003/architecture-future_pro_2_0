@@ -1,0 +1,75 @@
+%% C4 уровень 2б — Контейнеры аналитической платформы (Data Mesh). Целевое состояние, 36 месяц.
+flowchart TB
+    analyst["Бизнес-пользователь домена<br/><i>[Person]</i>"]
+    dpo["Data Product Owner<br/><i>[Person]</i>"]
+
+    kafka["Брокер событий<br/><i>[Container: Apache Kafka]</i><br/><i>см. диаграмму C2а</i>"]
+
+    subgraph ingest["Приём данных"]
+        direction LR
+        stream["Потоковая обработка<br/><i>[Container: Apache Flink]</i><br/>near-real-time агрегаты,<br/>оконные функции"]
+        batch["Пакетная загрузка<br/><i>[Container: Kafka Connect → Iceberg]</i><br/>сырые события в историю"]
+    end
+
+    subgraph storage["Хранение — дата-продукты доменов"]
+        direction LR
+        lake[("Озеро-склад<br/><i>[Container: Object Storage + Apache Iceberg]</i><br/>слой владения: каждая таблица<br/>принадлежит домену")]
+        marts[("Быстрые витрины<br/><i>[Container: ClickHouse]</i><br/>интерактивные отчёты,<br/>отклик секунды")]
+    end
+
+    subgraph serve["Доступ к данным"]
+        direction LR
+        query["Движок запросов<br/><i>[Container: Trino]</i><br/>федеративные запросы<br/>между доменами"]
+        semantic["Семантический слой<br/><i>[Container: dbt + метрик-слой]</i><br/>единые определения показателей:<br/>выручка, LTV, загрузка клиники"]
+    end
+
+    subgraph govern["Управление данными"]
+        direction LR
+        catalog["Каталог данных и контрактов<br/><i>[Container: DataHub]</i><br/>поиск, владелец, SLA,<br/>происхождение, свежесть"]
+        gov["Политики доступа<br/><i>[Container: OPA + политики уровня строк]</i><br/>маскирование, RLS"]
+        quality["Контроль качества данных<br/><i>[Container: Great Expectations]</i><br/>проверки на каждой загрузке"]
+        audit[("Журнал обращений<br/><i>[Container: неизменяемое хранилище]</i><br/>требование 152-ФЗ и ЦБ")]
+    end
+
+    portal["<b>Портал самообслуживания данными</b><br/><i>[Container: React / TypeScript]</i><br/>конструктор отчётов и срезов<br/><i>компоненты — диаграмма C3-1</i>"]
+
+    dwh[("DWH SQL Server 2008<br/><i>[Container: legacy]</i><br/>разовая историческая выгрузка")]
+
+    kafka --> stream
+    kafka --> batch
+    stream --> marts
+    stream --> lake
+    batch --> lake
+    dwh -.->|"один раз при миграции,<br/>затем связь отключается"| lake
+
+    lake --> query
+    marts --> query
+    semantic --> query
+    semantic --> marts
+
+    quality -.->|"блокирует публикацию<br/>некачественного дата-продукта"| lake
+    catalog -.->|"метаданные и контракты"| lake
+    gov -.->|"проверка прав<br/>на каждый запрос"| query
+
+    analyst -->|"строит отчёт сам,<br/>без обращения в ИТ"| portal
+    dpo -->|"публикует дата-продукт,<br/>отвечает за SLA"| catalog
+
+    portal --> semantic
+    portal --> catalog
+    portal --> query
+    portal --> audit
+
+    note["Медкарт, историй болезни и результатов<br/>исследований здесь нет — ни в озере,<br/>ни в витринах, ни в семантическом слое.<br/>Это ограничение контракта дата-продукта"]
+    note -.- lake
+
+    classDef person fill:#08427b,stroke:#052e56,color:#fff
+    classDef container fill:#438dd5,stroke:#2e6295,color:#fff
+    classDef legacybox fill:#b85450,stroke:#8a3d3a,color:#fff
+    classDef noteStyle fill:#fff2cc,stroke:#d6b656,color:#333
+    classDef group fill:#ffffff,stroke:#cccccc,color:#333
+
+    class analyst,dpo person
+    class kafka,stream,batch,lake,marts,query,semantic,catalog,gov,quality,audit,portal container
+    class dwh legacybox
+    class note noteStyle
+    class ingest,storage,serve,govern group
